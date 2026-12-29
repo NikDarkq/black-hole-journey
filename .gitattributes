@@ -1,0 +1,5 @@
+# Data files are kept byte for byte as published: the generator checks their MD5.
+tools/data/* -text
+# No CR in the app or the generator, whatever core.autocrlf says.
+index.html eol=lf
+*.mjs eol=lf

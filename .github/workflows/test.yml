@@ -1,0 +1,16 @@
+# Прогоняет проверки физики на чистой машине с Windows: генератор эталонов и набор ?test=1 в Chrome без видеокарты.
+name: test
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: node tools/disk-reference.mjs
+      - run: node tools/run-tests.mjs
