@@ -6532,8 +6532,12 @@ float diskCosAngle(vec3 pos, vec3 tangentCoord, float r) {
 // −sin ψ·t̂ + cos ψ·(n̂ × t̂) = n̂ × r̂, то есть РОСТ АЗИМУТА идёт в точности туда
 // же, куда направлена скорость вещества в diskCosAngle выше. Возьми вторую ось
 // с обратным знаком — узор поехал бы против вещества, а бимминг остался бы на
-// месте: каждая проверка по отдельности зелёная, картинка невозможная. Ловит
-// это §8 «турбулентность: узор уезжает к камере на приближающейся стороне».
+// месте: картинка невозможная. Перевёрнутую ось в одной этой копии видят пять строк
+// §8: «турбулентность: отношение видимых яркостей…», «турбулентность: узор шейдера
+// уезжает ровно на Ω·Δt за Δt», «пятно: та же вспышка на подходе ярче…», «смаз:
+// выдержка в оборот на ISCO…» и «шейдер: кадр под горизонтом…» (пробой
+// бсв-ось-шейдер). «Турбулентность: узор уезжает к камере…» читает копию §3, а не
+// эту: она краснеет, когда ось перевёрнута там или в обеих (бсв-ось, бсв-ось-обе).
 float diskAzimuth(vec3 pos) {
   vec3 t2 = cross(uDiskNormal, uDiskTangent);
   return atan(dot(pos, t2), dot(pos, uDiskTangent));
@@ -9946,9 +9950,9 @@ state.quality = { auto: true, preset: DEFAULT_PRESET };
 // «Медиана за порогом» — это ровно «больше половины кадров окна не уложились
 // в порог», поэтому хранить сами времена не нужно, хватает двух счётчиков.
 //
-// Чистая функция: меняет счётчики в autoState и возвращает новый масштаб.
-// Отдельно от всего остального именно ради проверок — время кадра в реальном
-// прогоне непредсказуемо, а здесь его можно подать любым.
+// Меняет счётчики в autoState и возвращает новый масштаб; таргет и панель не
+// трогает. Проверки «авто: …» (§8) зовут не её, а updateAutoQuality ниже — тем же
+// путём, что кадр: время кадра и туда подаётся любое.
 function autoScaleStep(autoState, frameMs) {
   if (frameMs > AUTO_SLOW_MS) autoState.slowFrames++;
   else if (frameMs < AUTO_FAST_MS) autoState.fastFrames++;
@@ -10704,6 +10708,7 @@ function requireResultShape(r) {
 // записано всего две; пять краёв в пяти заходах подряд строку покрасят.
 const TWIN_RETAKES = 4;
 const cardName = () => {
+  if (renderer === null) return '';   // без контекста краснеют строки, которым он нужен, а не весь набор разом
   const gl = renderer.getContext(), info = gl.getExtension('WEBGL_debug_renderer_info');
   return info === null ? '' : gl.getParameter(info.UNMASKED_RENDERER_WEBGL);
 };
@@ -10801,12 +10806,15 @@ registerTest('i18n: переключение языка меняет текст 
 // «HD», «ON», «SD» в будущих панелях — это уже недостающий перевод, и его
 // нельзя пропускать только за то, что он о двух заглавных буквах.
 registerTest('i18n: в разметке нет текста мимо словаря', () => {
-  const suspects = [...document.querySelectorAll('#overlay *')]
-    .filter((el) => el.children.length === 0)
-    .filter((el) => el.textContent.trim() !== '')
+  // СВОЙ текст элемента, а не текст листьев: надпись рядом с полем, <label><input> Авто</label>, лежит у элемента с детьми.
+  // Смотрятся <body> и всё внутри него, кроме скриптов и панели проверок с её содержимым: они не разметка для человека.
+  // Атрибутов (title="…") и <title> в <head> строка не читает.
+  const ownText = (el) => [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.data).join('').trim();
+  const suspects = [...document.querySelectorAll('body, body *:not(script, #test-panel, #test-panel *)')]
+    .filter((el) => ownText(el) !== '')
     .filter((el) => !el.hasAttribute('data-i18n') && !el.hasAttribute('data-i18n-option'))
     .filter((el) => !el.hasAttribute('data-i18n-exempt'))
-    .map((el) => `${el.tagName}#${el.id || '?'}="${el.textContent.trim()}"`);
+    .map((el) => `${el.tagName}#${el.id || '?'}="${ownText(el)}"`);
   return { expected: 'таких элементов нет', actual: suspects.length ? suspects.join('; ') : 'таких элементов нет',
            pass: suspects.length === 0 };
 });
@@ -10831,38 +10839,66 @@ const HDR_PROBE_VALUE = 4.0;
 // чистая печать кадров — до 9.7e-4. Допуск — эта граница, запас 2 %, а не вдвое.
 const HDR_READ_TOL = 1e-3;
 
+// Флаг И сам контекст: по флагу экран ошибки решает, показаться ли (boot, §9), и флаг, потерявший isWebGL2, на машине с одним
+// WebGL1 оставлял строку зелёной при чужом контексте в «факте».
 registerTest('рендер: контекст WebGL2', () => {
-  return { expected: 'WebGL2RenderingContext', actual: renderer.getContext().constructor.name, pass: hasWebGL2 };
+  const context = renderer === null ? 'контекста нет' : renderer.getContext().constructor.name;
+  return { expected: 'WebGL2RenderingContext', actual: `${context}, флаг ${hasWebGL2}`,
+           pass: hasWebGL2 && context === 'WebGL2RenderingContext' };
 });
 
 // Отдельной строкой, а не молчаливым падением пяти проверок геометрии диска: требование
 // новое (веха 2), и на железе без него человек обязан увидеть причину, а не
 // пять сообщений про неполный фреймбуфер.
+// Спрашивается и сам таргет, а не один флаг: флаг, взятый не с того расширения, говорил «есть» при неполном фреймбуфере.
+function float32TargetComplete() {
+  if (renderer === null) return false;
+  const gl = renderer.getContext(), target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.FloatType, depthBuffer: false });
+  renderer.setRenderTarget(target);
+  const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  renderer.setRenderTarget(null);
+  target.dispose();
+  return complete;
+}
 registerTest('рендер: таргет float32 доступен', () => {
-  return { expected: 'EXT_color_buffer_float', actual: hasFloatColorBuffer ? 'есть' : 'НЕТ',
-           pass: hasFloatColorBuffer,
+  const complete = float32TargetComplete();
+  return { expected: 'EXT_color_buffer_float', actual: `${hasFloatColorBuffer ? 'есть' : 'НЕТ'}${complete ? '' : ', таргет НЕПОЛОН'}`,
+           pass: hasFloatColorBuffer && complete,
            note: 'нужен пробам диска (renderDiskProbe, §5): half-float на r ≈ 17 ' +
                  'даёт шаг 0.0156 при допуске 0.0341, запас 2.2× ушёл бы весь на шум формата; ' +
                  `OES_texture_float_linear — ${hasFloatLinear ? 'есть' : `НЕТ: блит кадра глубже ${X_FLOAT} r_s — ближайшим соседом`}` };
 });
 
+// Размер таргета вместе с проверкой его памяти: поля width и height — числа, которые код пишет сам себе. Пиксели за краем
+// кадра readPixels в WebGL оставляет в px нетронутыми, поэтому из квадрата 2×2 с угла (width − 1, height − 1) обязан
+// прочитаться ровно один.
+function targetSize(target) {
+  const gl = renderer.getContext(), { width, height } = target, px = new Float32Array(16).fill(-1);
+  renderer.setRenderTarget(target);
+  gl.readPixels(width - 1, height - 1, 2, 2, gl.RGBA, gl.FLOAT, px);
+  renderer.setRenderTarget(null);
+  const read = [0, 4, 8, 12].map((i) => px[i] !== -1).join();
+  return `${width}×${height}${read === 'true,false,false,false' ? '' : ' только в полях'}`;
+}
+
 registerTest('рендер: размер таргета следует за масштабом', () => {
   const prev = state.renderScale;
+  const sizes = () => [`${sceneRT.width}×${sceneRT.height}`, targetSize(sceneRT.half), targetSize(sceneRT.float)];
   sceneRT.setScale(HALF_SCALE);
-  const half = [sceneRT.width, sceneRT.height];
+  const half = sizes();
   sceneRT.setScale(MAX_RENDER_SCALE);
-  const full = [sceneRT.width, sceneRT.height];
+  const full = sizes();
   sceneRT.setScale(prev);
   // Требование задачи целиком: таргет = округление(размер окна × масштаб).
   // Формула повторена здесь намеренно — сверять размеры только друг с другом
   // бессмысленно, так проходит и таргет, отвязанный от окна вовсе.
   const want = (scale) => [Math.max(1, Math.round(window.innerWidth * scale)),
-                           Math.max(1, Math.round(window.innerHeight * scale))];
+                           Math.max(1, Math.round(window.innerHeight * scale))].join('×');
   const wantFull = want(MAX_RENDER_SCALE);
   const wantHalf = want(HALF_SCALE);
-  const ok = String(full) === String(wantFull) && String(half) === String(wantHalf);
-  return { expected: `от окна ${window.innerWidth}×${window.innerHeight}: ${wantFull.join('×')} и ${wantHalf.join('×')}`,
-           actual: `${full.join('×')} и ${half.join('×')}`, pass: ok };
+  const ok = full.every((s) => s === wantFull) && half.every((s) => s === wantHalf);
+  return { expected: `от окна ${window.innerWidth}×${window.innerHeight}: ${wantFull} и ${wantHalf}`,
+           actual: [full, half].map((s) => [...new Set(s)].join(' / ')).join(' и '), pass: ok };
 });
 
 registerTest('рендер: квад закрывает кадр целиком', () => {
@@ -11995,30 +12031,46 @@ registerTest('канвас: свет уходит на экран кодиров
 
 // --- Проверки системы качества (§6) ---
 //
-// Авто-режим проверяется как ЧИСТАЯ ФУНКЦИЯ на синтетических временах кадра.
+// Авто-режим проверяется на СИНТЕТИЧЕСКИХ временах кадра.
 // Мерить настоящий FPS здесь нечем и незачем: проверки идут в том числе в
 // программном рендерере, где шестидесяти кадров в секунду не бывает по
 // построению, а время кадра ещё и зависит от машины — проверка на нём была бы
 // не проверкой, а лотереей.
 
-// Времена кадра по краям полосы гистерезиса и внутри неё. Выведены из самих
-// порогов, а не выписаны числами: сдвинутся пороги — сдвинутся и пробы.
-const SLOW_FRAME_MS = AUTO_SLOW_MS * 1.3;    // заведомо медленный кадр
-const FAST_FRAME_MS = AUTO_FAST_MS * 0.7;    // заведомо быстрый кадр
-// Заведомо внутри полосы: середина между порогами. Это же примерно 16.3 мс,
-// то есть кадр приложения, упёртого в вертикальную синхронизацию на 60 Гц —
-// самый частый случай в жизни, и трогать в нём ничего не надо.
-const BAND_FRAME_MS = (AUTO_SLOW_MS + AUTO_FAST_MS) / 2;
+// Времена кадра — числами с живых машин, а НЕ из порогов: выведенные из порога сдвигались вместе с ним, и порог, при котором
+// кадр 60 Гц «медленный» (62 к/с) или «быстрый» (58 к/с), оставлял весь набор зелёным (пробои бса-авто-порог-…).
+const SLOW_FRAME_MS = 1000 / 35;     // 35 к/с — замер на GTX 1080 при 7680×4320, разбор у autoScaleStep (§6): качество обязано снижаться
+const FAST_FRAME_MS = 1000 / 120;    // кадр, успевающий к развёртке 120 Гц (8.3 мс в том же замере): запас есть
+// Кадр приложения, упёртого в вертикальную синхронизацию на 60 Гц, — самый
+// частый случай в жизни, и трогать в нём ничего не надо.
+const BAND_FRAME_MS = 1000 / 60;
 // Заминка: сборка мусора, возврат из свёрнутого окна, чужой процесс на GPU.
 // Величина взята заведомо чудовищной, чтобы среднее по окну гарантированно
 // улетело за порог, — на медиану это влиять не должно.
 const HITCH_FRAME_MS = 1000;
 
-// Прогоняет серию времён кадра через autoScaleStep и возвращает итоговый масштаб.
+// Прогоняет серию времён кадра тем же путём, что кадр (updateAutoQuality), и возвращает state.renderScale. Это число
+// setScale пишет сама себе, поэтому до возврата проверено, что ему следуют таргет, униформы и число на панели
+// (renderScaleMismatch ниже) и что с ним совпал счёт авто-режима: setScale зажимает масштаб и сама, и снятая граница
+// autoScaleStep была бы не видна. Потом те же кадры идут при выключенном авто: масштаб обязан остаться прежним, а
+// таргет, униформы и панель — следовать ему. Не сошлось — исключение с причиной: строка красная.
 function feedFrames(frames) {
-  const st = { scale: DEFAULT_RENDER_SCALE, slowFrames: 0, fastFrames: 0, windowFrames: 0 };
-  for (const ms of frames) st.scale = autoScaleStep(st, ms);
-  return st.scale;
+  const saved = { scale: state.renderScale, auto: state.quality.auto };
+  try {
+    applyRenderScale(DEFAULT_RENDER_SCALE);
+    setAutoMode(true);
+    for (const ms of frames) updateAutoQuality(ms);
+    const scale = state.renderScale;
+    const mismatch = renderScaleMismatch() || (autoState.scale === scale ? '' : `счёт авто-режима ${autoState.scale}`);
+    if (mismatch) throw new Error(`масштаб ${scale}, а ${mismatch}`);
+    setAutoMode(false);
+    for (const ms of frames) updateAutoQuality(ms);
+    if (state.renderScale !== scale || renderScaleMismatch()) throw new Error(`выключенный авто-режим увёл масштаб: ${scale} → ${state.renderScale}`);
+    return scale;
+  } finally {
+    applyRenderScale(saved.scale);
+    setAutoMode(saved.auto);
+  }
 }
 
 registerTest('авто: окно медленных кадров понижает масштаб на один шаг', () => {
@@ -12116,7 +12168,7 @@ registerTest('авто: масштаб не выходит за границы',
 // совпадает с MAX_STEPS_CAP в шейдере не случайно: выше потолка цикла униформа
 // ничего не даёт, пресет с 600 шагами молча работал бы как пресет с 500.
 const PRESET_MIN_STEPS = 200;
-const PRESET_MAX_STEPS = SHADER_MAX_STEPS;
+const PRESET_MAX_STEPS = Math.min(500, SHADER_MAX_STEPS);   // 500 — литералом: «Максимум» сам берёт SHADER_MAX_STEPS, и сверка с нею одной не краснела бы никогда
 
 registerTest('пресеты: значения в пределах брифа', () => {
   // ВЫБОРКИ СМАЗА ЗАЖАТЫ СВЕРХУ ПОТОЛКОМ ЦИКЛА В ШЕЙДЕРЕ, и это почти тот же
@@ -12131,11 +12183,11 @@ registerTest('пресеты: значения в пределах брифа', 
   // разу, и `result /= n` делит ноль на ноль. Что при этом окажется на экране,
   // здесь не утверждается — не замерялось; утверждается только, что такой
   // пресет в набор не пройдёт.
+  // Рамка — утверждением: «меньше или больше» с undefined и NaN ложно, и пресет без числа шагов проходил, а кадр был чёрным.
+  const inside = (v, lo, hi) => v >= lo && v <= hi;
   const bad = Object.entries(QUALITY_PRESETS).filter(([, p]) =>
-    p.scale < MIN_RENDER_SCALE || p.scale > MAX_RENDER_SCALE ||
-    p.steps < PRESET_MIN_STEPS || p.steps > PRESET_MAX_STEPS ||
-    !Number.isInteger(p.blurSamples) ||
-    p.blurSamples < 1 || p.blurSamples > MOTION_BLUR_SAMPLES);
+    !(inside(p.scale, MIN_RENDER_SCALE, MAX_RENDER_SCALE) && inside(p.steps, PRESET_MIN_STEPS, PRESET_MAX_STEPS) &&
+      Number.isInteger(p.blurSamples) && inside(p.blurSamples, 1, MOTION_BLUR_SAMPLES)));
   return { expected: `масштаб ${MIN_RENDER_SCALE}…${MAX_RENDER_SCALE}, шагов ` +
                      `${PRESET_MIN_STEPS}…${PRESET_MAX_STEPS}, выборок смаза 1…${MOTION_BLUR_SAMPLES}`,
            actual: bad.length ? bad.map(([n]) => n).join(', ')
@@ -12190,78 +12242,85 @@ registerTest('пресеты: тень остаётся на месте при �
 // прошла бы и при полностью мёртвом ползунке.
 const UI_PROBE_SCALE = 0.85;
 
-// Униформы обязаны следовать за размером таргета. Правило знают applyRenderScale
-// и resizeToWindow, а sceneRT.setScale его нарушает и открыт для вызова —
-// именно так предписанный applyPreset и менял размер таргета, оставляя шейдеру
-// прежнее uResolution. Луч строится из gl_FragCoord по этой униформе, поэтому
-// рассинхрон увёл бы и раздул тень, а сверка одного лишь state.renderScale
-// осталась бы зелёной: масштаб-то поменялся. Смотреть надо на униформы.
-function renderScaleUniformMismatch() {
-  const u = blackHoleMaterial.uniforms;
-  const res = u.uResolution.value;
-  if (res.x !== sceneRT.width || res.y !== sceneRT.height) {
-    return `uResolution ${res.x}×${res.y} против таргета ${sceneRT.width}×${sceneRT.height}`;
-  }
-  if (u.uAspect.value !== sceneRT.width / sceneRT.height) {
-    return `uAspect ${u.uAspect.value} против ${sceneRT.width / sceneRT.height}`;
-  }
-  return '';
+// За state.renderScale обязаны следовать таргет кадра, униформы и число на
+// панели; возвращает первое, что отстало, или ''. Одного state.renderScale мало:
+// оно меняется и тогда, когда таргет остался прежним. Униформы: правило знают
+// applyRenderScale и resizeToWindow, а sceneRT.setScale его нарушает и открыт для
+// вызова — именно так предписанный applyPreset и менял размер таргета, оставляя
+// шейдеру прежнее uResolution. Луч строится из gl_FragCoord по этой униформе,
+// поэтому рассинхрон увёл бы и раздул тень. Размер здесь — по полям таргета; что
+// ему следует память, держит «рендер: размер таргета…».
+function renderScaleMismatch() {
+  const u = blackHoleMaterial.uniforms, res = u.uResolution.value, { width, height } = sceneRT.target;
+  const [w, h] = [window.innerWidth, window.innerHeight].map((v) => Math.max(1, Math.round(v * state.renderScale)));
+  if (width !== w || height !== h) return `таргет ${width}×${height} вместо ${w}×${h}`;
+  if (res.x !== width || res.y !== height) return `uResolution ${res.x}×${res.y} против таргета ${width}×${height}`;
+  if (u.uAspect.value !== width / height) return `uAspect ${u.uAspect.value} против ${width / height}`;
+  const shown = document.getElementById('scale-value').textContent;
+  return shown === state.renderScale.toFixed(2) ? '' : `на панели ${shown}`;
 }
 
+// Пункты списка: значение — имя пресета, его ждёт applyPreset; подпись — ключ словаря, по ней выбирает человек.
+const PRESET_OPTIONS = 'performance qualityPerformance, balanced qualityBalanced, high qualityHigh';
+
 registerTest('интерфейс: выбор пресета и ползунок доходят до рендерера', () => {
-  const saved = { scale: state.renderScale, steps: blackHoleMaterial.uniforms.uMaxSteps.value,
-                  blur: blackHoleMaterial.uniforms.uBlurSamples.value,
+  const u = blackHoleMaterial.uniforms;
+  const saved = { scale: state.renderScale, steps: u.uMaxSteps.value, blur: u.uBlurSamples.value,
                   auto: state.quality.auto, preset: state.quality.preset };
   const select = document.getElementById('preset-select');
   const slider = document.getElementById('scale-slider');
-  let afterPreset, afterSlider, mismatch, afterDefault;
+  const toggle = document.getElementById('auto-toggle');
+  const flip = (on) => {
+    toggle.checked = on;
+    toggle.dispatchEvent(new Event('change', { bubbles: true }));
+    return state.quality.auto;
+  };
+  let options, presets, toggled, afterSlider;
   try {
     bindQualityUI();
     applyPreset(DEFAULT_PRESET);
-    setAutoMode(true);
-    // Число выборок смаза СНИМАЕТСЯ ДВАЖДЫ, и без первого снимка вторая половина
-    // была бы тавтологией: униформа материала стартует на MOTION_BLUR_SAMPLES,
-    // то есть ровно на значении пресета «Максимум», и мёртвый applyPreset
-    // оставил бы её там же. Первый снимок берётся после пресета по умолчанию,
-    // у которого выборок МЕНЬШЕ, — значит красная будет и от того, что пресет
-    // не доехал, и от того, что доехал не тот.
-    afterDefault = blackHoleMaterial.uniforms.uBlurSamples.value;
-
-    select.value = 'high';
-    select.dispatchEvent(new Event('change', { bubbles: true }));
-    afterPreset = { scale: state.renderScale, steps: blackHoleMaterial.uniforms.uMaxSteps.value,
-                    blur: blackHoleMaterial.uniforms.uBlurSamples.value,
-                    auto: state.quality.auto };
-    mismatch = renderScaleUniformMismatch();
+    options = [...select.options].map((o) => `${o.value} ${o.dataset.i18nOption}`).join(', ');
+    // КАЖДЫЙ пункт списка, а не один «Максимум»: у соседних пунктов масштаб, шаги и выборки разные, поэтому пресет, который
+    // не доехал или доехал не тот, виден на любом. Авто перед каждым включается снова: выключить его обязан сам выбор.
+    presets = [...select.options].map(({ value }) => {
+      setAutoMode(true);
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      return { value, scale: state.renderScale, steps: u.uMaxSteps.value, blur: u.uBlurSamples.value,
+               auto: state.quality.auto, mismatch: renderScaleMismatch() };
+    });
+    // Галочка — в обе стороны, и под конец включена: ползунок, который авто не выключает, иначе не виден.
+    toggled = [true, false, true].map(flip);
 
     slider.value = String(UI_PROBE_SCALE);
     slider.dispatchEvent(new Event('input', { bubbles: true }));
-    afterSlider = state.renderScale;
-    mismatch = mismatch || renderScaleUniformMismatch();
+    afterSlider = { scale: state.renderScale, auto: state.quality.auto, mismatch: renderScaleMismatch() };
   } finally {
     // Всё, что проба меняет глобально, она же возвращает на место — как
     // testFillTargetFloat и sampleShadowRow в §5.
-    blackHoleMaterial.uniforms.uMaxSteps.value = saved.steps;
-    blackHoleMaterial.uniforms.uBlurSamples.value = saved.blur;
+    u.uMaxSteps.value = saved.steps;
+    u.uBlurSamples.value = saved.blur;
     applyRenderScale(saved.scale);
-    state.quality.auto = saved.auto;
     state.quality.preset = saved.preset;
-    syncQualityUI();
+    setAutoMode(saved.auto);
   }
-  const want = QUALITY_PRESETS.high;
-  const wantDefault = QUALITY_PRESETS[DEFAULT_PRESET];
+  // approxRel, а не ===: у пресета без числа шагов undefined равно undefined.
+  const reached = presets.every((p) => {
+    const want = QUALITY_PRESETS[p.value];
+    return want !== undefined && approxRel(p.scale, want.scale, 1e-9) && approxRel(p.steps, want.steps, 1e-9) &&
+           approxRel(p.blur, want.blurSamples, 1e-9) && p.auto === false && p.mismatch === '';
+  });
+  const onOff = (v) => (v ? 'вкл' : 'выкл');
+  const tail = (scale, auto, mismatch) => `${scale.toFixed(2)}, авто ${onOff(auto)}, ${mismatch || 'таргет, униформы и панель следуют'}`;
   return {
-    expected: `пресет → ${want.scale.toFixed(2)}, ${want.steps} шагов и ${want.blurSamples} ` +
-              `выборок смаза, авто выкл; до него «${DEFAULT_PRESET}» → ${wantDefault.blurSamples} ` +
-              `выборок; ползунок → ${UI_PROBE_SCALE.toFixed(2)}; униформы следуют за таргетом`,
-    actual: `пресет → ${afterPreset.scale.toFixed(2)}, ${afterPreset.steps} шагов и ` +
-            `${afterPreset.blur} выборок, авто ${afterPreset.auto ? 'вкл' : 'выкл'}; ` +
-            `до него ${afterDefault} выборок; ползунок → ${afterSlider.toFixed(2)}; ` +
-            `униформы ${mismatch || 'следуют за таргетом'}`,
-    pass: approxRel(afterPreset.scale, want.scale, 1e-9) && afterPreset.steps === want.steps &&
-          afterPreset.blur === want.blurSamples && afterDefault === wantDefault.blurSamples &&
-          afterPreset.auto === false && approxRel(afterSlider, UI_PROBE_SCALE, 1e-9) &&
-          mismatch === '',
+    expected: `список: ${PRESET_OPTIONS}; ` +
+              Object.entries(QUALITY_PRESETS).map(([n, p]) => `${n}: ${p.steps} шагов, ${p.blurSamples} выборок, масштаб ${tail(p.scale, false, '')}`).join('; ') +
+              `; галочка: вкл, выкл, вкл; ползунок: ${tail(UI_PROBE_SCALE, false, '')}`,
+    actual: `список: ${options}; ` +
+            presets.map((p) => `${p.value}: ${p.steps} шагов, ${p.blur} выборок, масштаб ${tail(p.scale, p.auto, p.mismatch)}`).join('; ') +
+            `; галочка: ${toggled.map(onOff).join(', ')}; ползунок: ${tail(afterSlider.scale, afterSlider.auto, afterSlider.mismatch)}`,
+    pass: options === PRESET_OPTIONS && reached && toggled.join() === 'true,false,true' &&
+          approxRel(afterSlider.scale, UI_PROBE_SCALE, 1e-9) && afterSlider.auto === false && afterSlider.mismatch === '',
   };
 });
 
@@ -12333,8 +12392,9 @@ registerTest('максимальное собственное время вну�
 }));
 
 registerTest('расстояние до Sgr A* в световых годах', () => ({
-  expected: '26 700 св. лет', actual: Math.round(PHYS.DISTANCE_LY).toLocaleString('ru-RU') + ' св. лет',
-  pass: approxRel(PHYS.DISTANCE_LY, 26700, 0.01),
+  // 8.2 кпк по определениям: пк = 648000/π а.е. (МАС 2015 B2), а.е. = 149 597 870 700 м (МАС 2012 B2), св. год = c·365.25·86400 с.
+  expected: '26 745 св. лет', actual: Math.round(PHYS.DISTANCE_LY).toLocaleString('ru-RU') + ' св. лет',
+  pass: approxRel(PHYS.DISTANCE_LY, 26744.823, 1e-6),
 }));
 
 // --- Проверки интегратора (§3) ---
@@ -12365,11 +12425,13 @@ registerTest('критический прицельный параметр би�
 });
 
 registerTest('интегратор: сходимость по шагу', () => {
-  const coarse = criticalImpactParameter(1e-3, 150000, 20);
-  const fine = criticalImpactParameter(1e-4, 1500000, 20);
-  return { expected: 'расхождение ≤ 1e-4', actual: (Math.abs(coarse - fine) / fine).toExponential(2),
-           pass: approxRel(coarse, fine, 1e-4),
-           note: 'шаг 1e-3 достаточен: результат не меняется при уменьшении шага в десять раз' };
+  // Крупный шаг — 0.1: на 1e-3 против 1e-4 и метод второго порядка давал разницу ноль, и строка краснела от одного Эйлера.
+  // Замер на 0.1: РК4 — 2.45e-7, семь испорченных шагов порядка 1–3 — от 2.09e-5. Итераций 40: двадцать дают лишь 1.4e-6 r_s.
+  const coarse = criticalImpactParameter(0.1, 1500, 40);
+  const fine = criticalImpactParameter(1e-3, 150000, 40);
+  return { expected: 'расхождение ≤ 1e-6', actual: (Math.abs(coarse - fine) / fine).toExponential(2),
+           pass: approxRel(coarse, fine, 1e-6),
+           note: 'шаг 0.1 рад против 1e-3: четвёртый порядок виден на крупном шаге, на мелком его прячет разрешение бисекции' };
 });
 
 registerTest('бюджет шагов шейдера даёт тень с погрешностью ≤ 1%', () => {
@@ -12787,22 +12849,37 @@ registerTest('цвет: локус Планка сходится с таблич
 // температурах одинаково, и он ловится с 3e-4. Коэффициент при inv³ на 25000 K
 // не значит почти ничего (inv³ = 6.4e-5), и его проверка почти не держит —
 // потому что держать там нечего.
-const PLANCK_BRANCH_JOIN_T = [2222, 4000];
+//
+// СТЫК ИЩЕТСЯ, А НЕ НАЗВАН: скачок меряется при каждом целом T внутри отрезка
+// (границы у Kim et al. — целые кельвины). Список [2222, 4000] стоял здесь вторым
+// литералом, и ветвь, переключённая не там (на 2822 или 3222 вместо 2222), проходила
+// зелёной: на названной точке обе стороны шли по одной ветви.
+// ШЕЙДЕРНАЯ КОПИЯ — теми же пробами, T и T + 2⁻⁹ K: оба числа точны во float32 на
+// всём отрезке, плавный ход цветности на таком шаге — до 2.3e-7. Её холодную
+// y-ветвь не держало ничто: опорных пикселей ниже 2222 K нет, и свободный член,
+// уехавший на 0.01, оставлял набор зелёным.
+const PLANCK_BRANCH_JOIN_GPU_STEP_K = 2 ** -9;
 // Допуск втрое от худшего измеренного скачка: на 4000 K это 6.9e-5 по x и
 // 4.8e-5 по y, стык на 2222 K куда точнее — 2.1e-10 и 5.1e-6.
 const PLANCK_BRANCH_JOIN_TOL = 2e-4;
 
 registerTest('цвет: ветви приближения локуса сходятся на своих границах', () => {
   const eps = 1e-6;
-  const rows = PLANCK_BRANCH_JOIN_T.map((T) => {
-    const below = planckLocusXy(T - eps), above = planckLocusXy(T + eps);
-    const dx = Math.abs(below[0] - above[0]), dy = Math.abs(below[1] - above[1]);
-    return { T, dx, dy, ok: dx <= PLANCK_BRANCH_JOIN_TOL && dy <= PLANCK_BRANCH_JOIN_TOL };
+  const temps = Array.from({ length: PLANCK_LOCUS_T_MAX - PLANCK_LOCUS_T_MIN - 1 }, (_, i) => PLANCK_LOCUS_T_MIN + 1 + i);
+  const gpu = readBlackbodyOnGpu(temps.flatMap((T) => [T, T + PLANCK_BRANCH_JOIN_GPU_STEP_K]), 1);
+  const rows = [['CPU', (T) => [...planckLocusXy(T - eps), ...planckLocusXy(T + eps)]],
+                ['GPU', (T, i) => [gpu[i * 8], gpu[i * 8 + 1], gpu[i * 8 + 4], gpu[i * 8 + 5]]]].map(([name, sides]) => {
+    let worst = 0, worstT = NaN;
+    temps.forEach((T, i) => {
+      const [x0, y0, x1, y1] = sides(T, i), d = Math.max(Math.abs(x0 - x1), Math.abs(y0 - y1));
+      if (d > worst || Number.isNaN(d)) { worst = d; worstT = T; }
+    });
+    return { name, worst, worstT };
   });
-  return { expected: `скачок ≤ ${PLANCK_BRANCH_JOIN_TOL.toExponential(0)} на границах ` +
-                     `${PLANCK_BRANCH_JOIN_T.join(' и ')} K`,
-           actual: rows.map((r) => `${r.T} K: dx=${r.dx.toExponential(2)}, dy=${r.dy.toExponential(2)}`).join('; '),
-           pass: rows.every((r) => r.ok),
+  return { expected: `скачок ≤ ${PLANCK_BRANCH_JOIN_TOL.toExponential(0)} по x и y при каждом целом T от ` +
+                     `${temps[0]} до ${temps.at(-1)} K, CPU и GPU`,
+           actual: rows.map((r) => `${r.name}: ${r.worst.toExponential(2)} при ${r.worstT} K`).join('; '),
+           pass: temps.length > 0 && rows.every((r) => r.worst <= PLANCK_BRANCH_JOIN_TOL),
            note: 'холодная y-ветвь держится только этим стыком: табличного планковского ' +
                  'эталона ниже 2222 K у нас нет' };
 });
@@ -12929,8 +13006,8 @@ registerTest('цвет: матрица XYZ→sRGB переводит белую 
 // держало ничто. Перестановка аргументов в одном вызове, xyToLinearSrgb(y, x),
 // самая ходовая опечатка в паре координат цветности, превращает насыщенно
 // оранжевый цвет при 2000 K в зеленовато-белый и оставляет зелёными ВСЕ
-// остальные проверки цвета, включая соседнюю «горячее синее, холодное красное»:
-// зажатый в ноль синий держит её условие R > B истинным и после подмены.
+// прочие проверки цвета, включая соседнюю «горячее синее, холодное красное», пока та
+// смотрела на один знак: зажатый в ноль синий держал R > B и после подмены.
 //
 // Эталон собран НЕЗАВИСИМОЙ АРИФМЕТИКОЙ вне программы и вписан сюда литералом.
 // Это тот же приём, что у проверки гравитационного смещения на ISCO выше, и по
@@ -12969,13 +13046,37 @@ registerTest('цвет: цепочка локус → sRGB сходится с �
                  'функция в нём не участвует' };
 });
 
+// ОДНОГО ЗНАКА R − B МАЛО: температура, замершая в ОБЕИХ копиях ниже 2600 K или выше
+// 25 000 K, его не меняет, строки «GPU против §3» сверяют копию с копией, цепочка выше
+// стоит на одной 6500 K — и набор был зелёным целиком. Поэтому каналы сверяются с
+// счётом вне программы: сумма Планка по CSV CIE → матрица IEC 61966-2-1 → яркость 1:
+//   node -e 'const r=require("fs").readFileSync("tools/data/CIE_xyz_1931_2deg.csv","utf8").trim().split(/\r?\n/).map(l=>l.split(",").map(Number)),M=[[3.2406255,-1.537208,-0.4986286],[-0.9689307,1.8757561,0.0415175],[0.0557101,-0.2040211,1.0569959]];for(const T of [1700,2000,20000,1e5]){let X=0,Y=0,Z=0;for(const[l,x,y,z]of r){const b=l**-5/Math.expm1(6.62607015e-34*299792458/(l*1e-9*1.380649e-23*T));X+=b*x;Y+=b*y;Z+=b*z;}const v=M.map(m=>Math.max(0,m[0]*X+m[1]*Y+m[2]*Z)),L=0.2126*v[0]+0.7152*v[1]+0.0722*v[2];console.log(T,v.map(c=>(c/L).toFixed(6)).join(" "));}'
+const HUE_REFERENCE = [
+  [  1700, [2.909931, 0.533206, 0.000000]],
+  [  2000, [2.520005, 0.647047, 0.020486]],
+  [ 20000, [0.748203, 0.989545, 1.845012]],
+  [100000, [0.677393, 0.978878, 2.159183]],
+];
+// Чистый код расходится с этим счётом на погрешность Kim et al.: 1.41e-3 при 1700 K, 2.31e-3
+// при 2000 K, 5.5e-4 при 20 000 K; при 1e5 K идёт многочлен — 5.5e-8. Допуск — втрое от худшего,
+// как у цепочки выше; температура, ушедшая на 1 %, даёт 2.1e-2 при 2000 K. Точка 1700 K — у
+// самого края приближения (1667 K): без неё цвет, замерший ниже 1950 K, был зелёным.
+const HUE_TOL = 7e-3;
+
 registerTest('цвет: горячее синее, холодное красное', () => {
   const cold = blackbodyChromaticity(2000);
   const hot = blackbodyChromaticity(20000);
   // У холодного красный канал обязан преобладать над синим, у горячего наоборот.
-  const ok = cold[0] > cold[2] && hot[2] > hot[0];
-  return { expected: '2000 K: R > B, 20000 K: B > R',
-           actual: `2000 K (${cold.map((v) => v.toFixed(3)).join(', ')}), 20000 K (${hot.map((v) => v.toFixed(3)).join(', ')})`,
+  const order = cold[0] > cold[2] && hot[2] > hot[0];
+  let worst = 0, worstT = NaN;
+  for (const [T, want] of HUE_REFERENCE) {
+    const d = Math.max(...blackbodyChromaticity(T).map((v, ch) => Math.abs(v - want[ch])));
+    if (d > worst || Number.isNaN(d)) { worst = d; worstT = T; }
+  }
+  const ok = order && worst <= HUE_TOL;
+  return { expected: `2000 K: R > B, 20000 K: B > R; каналы при ${HUE_REFERENCE.map(([T]) => T).join(', ')} K — сумма CIE до ${HUE_TOL}`,
+           actual: `2000 K (${cold.map((v) => v.toFixed(3)).join(', ')}), 20000 K (${hot.map((v) => v.toFixed(3)).join(', ')}); ` +
+                   `от суммы CIE ${worst.toExponential(2)} при ${worstT} K`,
            pass: ok };
 });
 
@@ -17014,19 +17115,19 @@ const diskPixelRgb = (frame, i) => [frame[i * 4], frame[i * 4 + 1], frame[i * 4 
 //     в GLSL (веха 3.5): шейдер читает те же узлы, что §3, а генератор считает
 //     ожидание точной суммой по первоисточнику ȳ;
 //   • размерный множитель профиля DISK_T4_PREFACTOR;
-//   • обе ветви приближения локуса по x и все три по y (T_набл опорных
-//     пикселей ложатся и выше 4000 K, и ниже);
+//   • обе ветви приближения локуса по x и две из трёх по y (T_набл опорных
+//     пикселей ложатся и выше 4000 K, и ниже; холоднее 2222 K — ни одного);
 //   • матрицу XYZ → sRGB вместе с порядком каналов: перестановка R и B
 //     сдвигает красный канал в разы, а не в проценты;
 //   • нормировку цветности на единичную яркость по Rec. 709.
 //
-// Наблюдаемые температуры набора (тоже вывод генератора) ложатся на все ветви:
+// Наблюдаемые температуры набора (тоже вывод генератора) ложатся на эти ветви:
 // 6693 K и 5083 K — выше 4000 K, остальные пять между 2222 K и 4000 K (с
 // множителем камеры вехи 4а; на вехе 3.5 было 6596 K и 5010 K). Ветвь
 // ниже 2222 K в кадр не попадает: под неё уходит 5.5 % площади кольца у самого
 // внешнего края, а туда луч с камеры смотрит под таким углом, что пикселей
 // этого класса в наборе нет. Её держит проверка «цвет: ветви приближения
-// локуса сходятся на своих границах» на CPU.
+// локуса сходятся на своих границах» — в обеих копиях.
 const DISK_COLOR_ANCHORS = [
   [126, 104, 4.49202e-2, 2.09059e-2, 6.36335e-3],
   [ 68, 112, 2.24668e-1, 1.35798e-1, 6.83687e-2],
@@ -20217,10 +20318,11 @@ const ISCO_PERIOD_SECONDS = 1956.3030;
 const ISCO_PERIOD_TOL = 1e-6;
 
 registerTest('вращение: период обращения на ISCO равен 1956.3 с для Sgr A*', () => {
-  // Пришпиливает omegaKepler АБСОЛЮТНО и в секундах — единственная строка,
-  // которая это делает. Всё остальное про вращение меряет пропорции: шум
-  // сверяется с эталоном, посчитанным той же Ω, а закрутка — только знак.
-  // Общий множитель у Ω сократился бы в них без следа.
+  // Пришпиливает omegaKepler АБСОЛЮТНО и в секундах — вместе с единицей времени
+  // RS_OVER_C. Одну Ω держат и соседи: общий множитель 1 + 3e-6 красит, кроме этой,
+  // «турбулентность: значения шума…», «пятно: положение и огибающая…» и «пятно:
+  // добавка…» (пробой бсб-омега-3e-6). Закрутка («узор уезжает к камере…») видит
+  // только знак.
   //
   // ЧТО КРАСНИТ ЭТУ СТРОКУ. Показатель −1.5 → −1.4 в omegaKepler: Ω падает в
   // 3^0.1 = 1.116 раза, период растёт на 11.6 % против допуска 1e-6. Потерянный
@@ -20247,10 +20349,12 @@ const SWIRL_PROBE_DT = 1.0;
 registerTest('турбулентность: узор уезжает к камере на приближающейся стороне', () => {
   // ЛОВУШКА НА СТЫКЕ, ради которой строка и заведена. Переверни знак Ω в метке
   // — волокна закрутятся в другую сторону, а яркая от бимминга сторона
-  // останется на месте. Переверни вторую ось плоскости диска — то же самое.
-  // Каждая соседняя строка при этом остаётся зелёной: шум сверяется с эталоном,
-  // который перегенерируется вместе с кодом, а радиусы и множитель g к азимуту
-  // слепы — картинка же становится физически невозможной.
+  // останется на месте. Переверни вторую ось плоскости диска — то же самое:
+  // картинка становится физически невозможной. Соседи не молчат: то и другое, сделанное
+  // сразу в обеих копиях, красит кроме этой ещё по пять строк (пробои
+  // бсв-снос-знак-обе, бсв-ось-обе), — но они сверяют код с литералами генератора и
+  // копию с копией, а сторону относительно камеры меряет эта. Радиусы и множитель g
+  // («диск: опорные пиксели…») к азимуту слепы.
   //
   // КАК ЭТО МЕРЯЕТСЯ, И ПОЧЕМУ ЭТО НЕ ТАВТОЛОГИЯ. Сдвиг узора берётся ИЗ САМОЙ
   // производственной функции метки, а не переписывается сюда со знаком:
@@ -20269,6 +20373,10 @@ registerTest('турбулентность: узор уезжает к каме�
   // строка, они сходятся с запасом: 0.927 против 0.984. Что пара осталась
   // годной, стережёт гейт в tools/disk-reference.mjs — он не выдаст эталон,
   // если знаки на ней разойдутся.
+  //
+  // КУДА РАСТЁТ АЗИМУТ, СПРАШИВАЕТСЯ У КОДА (turn): у точки на n̂ × t̂ он +π/2, у
+  // перевёрнутой второй оси — −π/2. Пока point клал узор только по своей, верной
+  // оси, переворот оси в обеих копиях оставлял эту строку зелёной.
   const u = blackHoleMaterial.uniforms;
   const camPos = u.uCamPos.value.toArray();
   const t1 = u.uDiskTangent.value.toArray();
@@ -20276,6 +20384,7 @@ registerTest('турбулентность: узор уезжает к каме�
   const t2 = [nrm[1] * t1[2] - nrm[2] * t1[1],
               nrm[2] * t1[0] - nrm[0] * t1[2],
               nrm[0] * t1[1] - nrm[1] * t1[0]];
+  const turn = Math.sign(diskAzimuth(t2, t1, nrm));
   const gOf = (i) => DISK_ANCHOR_PIXELS[i][3];
   let iApproach = 0, iRecede = 0;
   DISK_ANCHOR_PIXELS.forEach((_, i) => {
@@ -20294,7 +20403,7 @@ registerTest('турбулентность: узор уезжает к каме�
     const tEmit = state.simTime - hit.tRay;
     const shift = turbulenceLabelPhi(hit.r, psi0, tEmit)
                 - turbulenceLabelPhi(hit.r, psi0, tEmit + SWIRL_PROBE_DT);
-    const point = (psi) => [0, 1, 2].map((k) => hit.r * (Math.cos(psi) * t1[k] + Math.sin(psi) * t2[k]));
+    const point = (psi) => [0, 1, 2].map((k) => hit.r * (Math.cos(psi) * t1[k] + turn * Math.sin(psi) * t2[k]));
     const p0 = point(psi0), p1 = point(psi0 + shift);
     const proj = [0, 1, 2].reduce((acc, k) => acc + (p1[k] - p0[k]) * (camPos[k] - p0[k]), 0);
     parts.push(`(${DISK_ANCHOR_PIXELS[i][0]},${DISK_ANCHOR_PIXELS[i][1]}) g=${gOf(i).toFixed(3)}, ` +
@@ -21770,15 +21879,19 @@ registerTest('мировая линия: хвост после последне�
 //                 1.333, статичная 1/√(1 − 1/x) — 1.155, +2 % в члене — 2.041.
 //                 Слепа к 1/(1 − 2/x): на x = 4 2/x и 1/√x оба равны ½.
 //   x = 9       — ветка снаружи горизонта целиком, по ней идёт почти весь путь
-//                 HUD от старта. Краснеет она одна от статичной √(1 − 1/x) с
-//                 границей x > 1 — такой же, как у соседних полей (0.942809
-//                 вместо ¾; до появления этой точки порчу не видел никто,
-//                 121 из 121) — и от 1/(1 − 2/x) в zOut (1.285714 вместо 3/2).
+//                 HUD от старта. Статичную √(1 − 1/x) с границей x > 1 — такой
+//                 же, как у соседних полей (0.942809 вместо ¾; до появления этой
+//                 точки порчу не видел никто, 121 из 121) — кроме неё видят
+//                 «горизонт: край, маска…» и «HUD: строки на старте…»; та же
+//                 «HUD: строки…» видит и 1/(1 − 2/x) в zOut (1.285714 вместо
+//                 3/2). Одна краснеет эта точка от статичной на отрезке
+//                 2…30 r_s, мимо старта (пробой бсг-zin-статичная-2-30).
 //   x = 0.5     — продолжение zIn под горизонт, разбор у самой строки.
 //
-// ЧЕГО НЕ ЛОВИТ НИКТО: вранья МЕЖДУ этими точками. Все четыре — точки, а не
-// огибающая: порча «zIn = 1 при x > 10» проходит зелёной (122 из 122), хотя на
-// экране от старта 35 r_s до 10 r_s стояло бы 1.000 вместо 0.855…0.760.
+// ЧЕГО НЕ ЛОВИТ НИКТО: вранья МЕЖДУ точками. На старте, 35 r_s, zIn держит печать
+// 0.855 в «HUD: строки на старте…» — до неё «zIn = 1 при x > 10» проходила зелёной
+// (пробой бсб-zin-единица-за-10). Та же порча на одном отрезке 10…30 r_s — зелёная и
+// теперь (бсг-zin-единица-10-30): на экране стояло бы 1.000 вместо 0.760…0.846.
 registerTest('красное смещение: свет звёзд на горизонте ровно ½', () => {
   const got = shipQuantities(1).zIn;
   return { expected: '0.5', actual: got.toFixed(12), pass: approxRel(got, 0.5, 1e-12) };
@@ -21838,9 +21951,10 @@ registerTest('красное смещение: свет звёзд опреде�
 // tidalAcceleration напрямую. Эта строка сверяет тот же результат через
 // shipQuantities, то есть через путь, которым пойдёт HUD: разница ровно в
 // пересчёте r/r_s в метры. Сравнение побитное: на горизонте обе стороны
-// обязаны быть одним и тем же вызовом. Пробой: потерянный PHYS.R_S (и RS = 1
-// на его месте) — 2.28e27 м/с², длина 1 м вместо 2 — 5.57e-4, радиус на 3 %
-// больше — 1.02e-3; каждую порчу краснит одна эта строка.
+// обязаны быть одним и тем же вызовом. Пробои: потерянный PHYS.R_S — 2.28e27 м/с²,
+// длина 1 м вместо 2 — 5.57e-4; обе видят и «мировая линия: хвост…», «HUD: строки
+// на старте…», «HUD: пометка горизонта…». Одна она краснеет от радиуса, ушедшего на
+// 1e-6: прилив меняется на 3e-6, а HUD печатает три знака (бсб-hud-прилив-3ppm).
 //
 // ЧЕГО ОНА НЕ ЗАКРЫВАЕТ: зависимости от x. На горизонте x·R_S = R_S при любой
 // степени x, и порчи «x забыт» и «x в квадрате» эта строка не видит (пробой).
@@ -21891,6 +22005,7 @@ registerTest('HUD: форматтер времени', () => {
 //   1.203     — сигнал наружу на старте: 1/(1 − 1/√35) = 1.2034141112676358.
 //               Точно по той же причине, что 35.000: на τ = 0 чтение отдаёт
 //               узел, а не хорду;
+//   0.855     — свет звёзд на старте: 1/(1 + 1/√35) = 0.855409418144129;
 //   ×500, ×1.00 — ускорение показа на старте и горизонте: концы закона, ×500 —
 //               TIME_COMPRESSION_FACTOR, ×1 — требование владельца. Внутри тоже
 //               ×1.00 — ветка max(…, 1);
@@ -21993,6 +22108,7 @@ registerTest('HUD: строки на старте, горизонте и вну�
     ['dτ/dt на старте', atStart.dTauDt, '0.986'],
     ['приливное на старте', atStart.tidal, `2.60e-8 ${t('unitAccel')}`],
     ['сигнал наружу на старте', atStart.zOut, '1.203'],
+    ['свет звёзд на старте', atStart.zIn, '0.855'],
     ['отсчёт на старте', atStart.countdown, t('hudUndefined')],
     ['пометка горизонта на старте', atStart.horizon, t('hudUndefined')],
     ['свет на краю тени у висящей', atStart.edgeShift, t('hudUndefined')],
