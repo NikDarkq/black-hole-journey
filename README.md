@@ -39,7 +39,7 @@ The screenshots show the Russian interface at Maximum quality.
 
 ## Tests
 
-Open `index.html?test=1` to run 203 numerical checks in the browser. On a real graphics card one of the frame checks occasionally fails by itself (3 runs out of 53 on a GTX 1080). If that happens, reload the page.
+Open `index.html?test=1` to run 204 numerical checks in the browser. A real graphics card may now and then draw the same frame slightly differently: we have seen it on a GTX 1080. So on a real card the checks that compare two frames are repeated up to four times, and each one prints how many repeats it needed. If one still fails, reload the page.
 
 From the command line, on Windows with Chrome and Node.js:
 

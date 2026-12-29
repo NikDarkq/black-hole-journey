@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const TOTAL = 203;   // сколько проверок обязано быть: меньше — набор выполнился не весь
+const TOTAL = 204;   // сколько проверок обязано быть: меньше — набор выполнился не весь
 const chrome = process.argv[2] || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const app = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'index.html')).href;
 const tmp = mkdtempSync(join(tmpdir(), 'bhj-'));

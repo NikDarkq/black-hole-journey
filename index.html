@@ -3824,9 +3824,10 @@ function horizonMarker(x) {
 //
 // Формулировка для раздела «Что здесь настоящее»: «в самом конце яркое кольцо у края тени рвётся на чёрточки: оно
 // становится тоньше точки экрана, а луч у точки один, и загорается она, только если кольцо прошло через её середину.
-// Настоящее кольцо сплошное. Увидеть это можно лишь на паузе, в последние 0.15 секунды». Мерено
-// по столбцам кадра 1920×1080: сплошное до 0.0225 r_s на «Максимуме» и до 0.035 на «Балансе», рвётся с 0.02 и 0.03 — за
-// 0.080 и 0.147 с до конца; второе, нижнее кольцо рвано уже на 0.04 (замеры вехи 4б, «Где рвётся кольцо»). Чинить — вехе
+// Настоящее кольцо сплошное. У главного кольца это видно лишь на паузе, в последние 0.15 секунды; второе, тонкое, под ним
+// рвётся раньше». Мерено по столбцам кадра 1920×1080: главное сплошное до 0.0225 r_s на «Максимуме» и до 0.035 на
+// «Балансе», рвётся с 0.02 и 0.03 — за 0.080 и 0.147 с до конца; второе рвано на всех мереных глубинах, с 0.06 — за 0.415 с;
+// выше не мерено (замеры вехи 4б, «Где рвётся кольцо»). Чинить — вехе
 // 7, вместе с площадкой пикселя (решение контроллера 2026-12-29, не владельца): лучей на точку нужно больше одного, цена
 // не мерена.
 //
@@ -10680,7 +10681,45 @@ function requireResultShape(r) {
   if (typeof r.pass !== 'boolean') {
     throw new Error(`нарушен контракт проверки: поле pass должно быть булевым, получено ${String(r.pass)}`);
   }
+  if (r.twins !== undefined && r.limit !== twinLimit()) throw new Error(`нарушен контракт проверки: у строки о двух проходах предел повторов ${r.limit}, а здесь положен ${twinLimit()}`);
+  if (r.twins === false && r.pass) throw new Error('нарушен контракт проверки: строка зелёная, а проходы лучей разошлись');
   return r;
+}
+
+// СТРОКА О ДВУХ ПРОХОДАХ ЛУЧЕЙ (веха 4б, заход 6в): кадр сверяется с другим проходом того же шейдера. WARP повторяет проход до бита, GTX 1080 (драйвер
+// 582.78) — не всегда: изредка на несколько проходов подряд она отдаёт другой вариант кадра — иные последние знаки, а у края тени и диска и класс
+// пикселя. Край такого окна между двумя проходами красил верный код: 3 полных прогона из 53 в окне 1920×1080 (29 декабря; M4б, «GTX 1080 не всегда
+// повторяет кадр»). Поэтому на карте такая строка снимается заново, до TWIN_RETAKES раз, при прежних допусках; на WARP повторов нет. Счёт она печатает.
+// ПОВОД К ПОВТОРУ ОДИН (raysMeet, поле twins): разошлись сами проходы лучей, и все их числа конечны. Разошёлся экран при той же сцене или в проходе
+// нечисло — окно тут ни при чём, строка красная сразу. От окна не отличить только непостоянную ошибку самих лучей: её видно лишь по счёту повторов.
+// ПОВТОР — С ЧИСТОГО ЛИСТА: строка снимается целиком, кеш кадров-проб пуст — иначе она сверила бы прежние кадры, — а перед ней нарисован кадр старта: без
+// него в повторе пропадала бы ошибка сцены, которая есть только в первом кадре после перехода. Обратная сторона: чужой кадр, который кеш отдал по
+// неполному ключу, повтор прощает (порча в-k-sm, строка «небо: площадка…»); ключ держит своя строка, «кеш кадра-пробы…».
+//
+// ПОВТОРОВ ЧЕТЫРЕ — столько краёв у самой рваной из двух серий, записанных в самом наборе: проходы шли К·Э·КК·ЭЭЭЭ·К… (К и Э — варианты кадра; M4б,
+// там же); у второй виден один край. Заход портит только край между его проходами, а один край — не больше одного захода: при четырёх краях пятый
+// заход чист, как они ни ляг. Проверка на GTX 1080, вместо второго варианта — другая сборка того же шейдера (M4б, «Повтор строк о двух проходах»): этот
+// узор с 52 разных проходов — до 2 повторов, восемь краёв подряд — до 3, окна в 1, 3 и 8 проходов у двух строк о небе — до 2; красных наборов, со всеми
+// окнами, ноль из 362. НЕ ПОКРЫТО: настоящего окна карты это правило не видело — 83 полных прогона на ней прошли без единого повтора; серий с окнами
+// записано всего две; пять краёв в пяти заходах подряд строку покрасят.
+const TWIN_RETAKES = 4;
+const cardName = () => {
+  const gl = renderer.getContext(), info = gl.getExtension('WEBGL_debug_renderer_info');
+  return info === null ? '' : gl.getParameter(info.UNMASKED_RENDERER_WEBGL);
+};
+const twinLimit = () => (cardName().includes('Microsoft Basic Render') ? 0 : TWIN_RETAKES);
+// Сошлись ли проходы лучей: same — сошлась ли их сверка, rays — сами проходы. Нечисло — не расхождение, а ошибка: повода к повтору нет.
+const raysMeet = (same, ...rays) => same || !rays.every((ray) => ray.every(Number.isFinite));
+async function retakeTwins(fn, limit = twinLimit()) {
+  let r = await fn(), retakes = 0;
+  if (typeof r?.twins !== 'boolean') return r;
+  while (!r.twins && retakes < limit) {
+    diskProbeCache.clear();
+    renderFrame();
+    r = await fn();
+    retakes++;
+  }
+  return { ...r, retakes, limit, actual: `${r.actual}; повторов ${retakes} (не больше ${limit})` };
 }
 
 async function runTests() {
@@ -10688,7 +10727,7 @@ async function runTests() {
   try {
     for (const test of TESTS) {
       try {
-        const r = await test.fn();
+        const r = await retakeTwins(test.fn);
         results.push({ name: test.name, ...requireResultShape(r) });
       } catch (e) {
         results.push({ name: test.name, expected: '—', actual: String(e), pass: false });
@@ -14650,7 +14689,7 @@ function underHorizonLight(w, h, half, x, B, radius, color, bMax) {
   const shift = renderDiskProbe(w, h, half, DISK_DEBUG_SHIFT, 0, 0);
   const time = bMax > 0 ? renderDiskProbe(w, h, half, DISK_DEBUG_TIME, 0, 0) : null;
   const tangent = [DISK_TANGENT.x, DISK_TANGENT.y, DISK_TANGENT.z], turb = liveTurbulenceAmp(), hot = liveHotspotAmp();
-  const out = { smooth, shift, sky: 0, skyG: 0, disk: 0, diskG: 0, lit: 0, lum: 0, rippled: 0, ripple: 0, rippleMax: 0, spots: 0 };
+  const out = { smooth, shift, rays: [color, radius, smooth, phys, shift, time ?? []], sky: 0, skyG: 0, disk: 0, diskG: 0, lit: 0, lum: 0, rippled: 0, ripple: 0, rippleMax: 0, spots: 0 };
   const worse = (key, d) => { if (!Number.isNaN(out[key]) && !(d <= out[key])) out[key] = d; };
   for (let p = 0; p < w * h; p++) {
     const px = p % w, py = (p - px) / w, nx = (((px + 0.5) / w) * 2 - 1) * half, ny = (((py + 0.5) / h) * 2 - 1) * half * h / w;
@@ -14708,8 +14747,8 @@ function diskByOrbitUnderHorizon(x, energy, sinA, e2, normal) {
 function deepUnderHorizonFrames(w, h, tan) {
   const u = blackHoleMaterial.uniforms, normal = [DISK_NORMAL.x, DISK_NORMAL.y, DISK_NORMAL.z];
   const hottest = Math.max(...STAR_CLASS_TEMPERATURES.map(([, , hot]) => hot));
-  const lines = [];
-  let failed = 0, overOut = 0, overFrame = 0;
+  const lines = [], rays = [];
+  let failed = 0, aimed = true, overOut = 0, overFrame = 0;
   for (const [xWant, narrow] of [...UNDER_HORIZON_DEEP_X.map((xv) => [xv, false]), ...UNDER_HORIZON_NARROW_X.map((xv) => [xv, true])]) {
     withDescentAt(shipTauClosed(xWant), () => {
       const x = u.uCamPos.value.length(), edge = shadowEdgeFallingExact(x), half = narrow ? UNDER_HORIZON_NARROW_TAN : tan;
@@ -14755,6 +14794,8 @@ function deepUnderHorizonFrames(w, h, tan) {
       const ok = xOk && bad === 0 && light.sky > 0 && light.sky + disk === sky && light.skyG <= (narrow ? UNDER_HORIZON_NARROW_G_TOL : UNDER_HORIZON_SKY_G_TOL)
               && (narrow ? light.lit > 0 && outDisk > 0 && light.lum <= UNDER_HORIZON_NARROW_TOL : shadow > 0 && wrong === 0 && inBand < w * h / 10);
       if (!ok) failed++;
+      aimed &&= xOk;
+      rays.push(mask, ...light.rays);
       overOut += outOver;
       overFrame += over;
       lines.push(`x ${x.toPrecision(6)}${xOk ? '' : ' — НЕ ТОТ'} (${(x / xWant - 1).toExponential(1)} к заданному), ${narrow ? `узкое поле у края, полуполе ${half}` : 'авто-обзор'}: нечисловых ${bad}, тень ${shadow}, небо ${sky}, диск ${disk}; `
@@ -14764,7 +14805,7 @@ function deepUnderHorizonFrames(w, h, tan) {
                + (narrow ? `; яркость гладкого диска против §3 — худшее ${light.lum.toExponential(2)} на ${light.lit}` : ''));
     });
   }
-  return { lines, failed, overOut, overFrame };
+  return { lines, failed, aimed, rays, overOut, overFrame };
 }
 // Угол орбиты Φ(r_s → R) луча наружу с b < b_c (форма Бине, r_s = 1): ∫ b·du/√(1 − b²u² + r_s·b²u³) по u от 1/R до 1 —
 // ГЛ-16 на четырёх панелях: при b ≤ b* до 3.1e-15 рад против 256 панелей (work4b-3б\fix3\nums\sweepacc.out). Ближе
@@ -14784,8 +14825,8 @@ registerTest('шейдер: кадр под горизонтом конечен 
                   yaw: state.lookYaw, pitch: state.lookPitch, auto: state.lookAuto };
   const opts = { normal: [DISK_NORMAL.x, DISK_NORMAL.y, DISK_NORMAL.z], rIn: DISK_R_IN_OVER_RS, rOut: DISK_R_OUT_OVER_RS,
                  stopR: 1 / U_ESCAPE, eta: SKY_DIR_ETA };
-  const lines = [];
-  let failed = 0, deep = null, lightDisk = 0, lightLit = 0, lightRippled = 0;
+  const lines = [], rays = [];
+  let failed = 0, aimed = true, deep = null, lightDisk = 0, lightLit = 0, lightRippled = 0;
   const t0 = performance.now();
   // b* — корень Φ(r_s → r_out) = π (разбор выше): делением пополам на (0, b_c).
   let bStarLo = 0, bStarHi = PHYS.B_CRIT_OVER_RS;
@@ -14907,6 +14948,8 @@ registerTest('шейдер: кадр под горизонтом конечен 
                 && light.sky > 0 && light.sky + disk === sky && light.skyG <= UNDER_HORIZON_SKY_G_TOL && light.diskG <= FALLING_SHIFT_TOL
                 && light.lum <= UNDER_HORIZON_LUM_TOL && light.ripple <= UNDER_HORIZON_RIPPLE_TOL;
         if (!ok) failed++;
+        aimed &&= xOk && lookOk;
+        rays.push(mask, ...light.rays);
         const deg = (v) => (v * 180 / Math.PI).toFixed(2);
         lines.push(`x ${x.toPrecision(6)}${xOk ? '' : ` — НЕ ТОТ: задан ${xWant}`} (взгляд по базису: ${deg(nadir)}° от надира, подъём ${deg(lookPitch)}°, рысканье ${deg(lookYaw)}°`
                  + `${lookOk ? '' : ` — НЕ ТОТ: задано ${deg(pitch)}° и ${yawDeg ?? 0}°`}): `
@@ -14945,6 +14988,8 @@ registerTest('шейдер: кадр под горизонтом конечен 
             + `пикселя вне полосы края, множитель неба — как выше; узкое поле у края на ${UNDER_HORIZON_NARROW_X.map(xDeep).join(' и ')} — нечисловых 0, диск с T_набл > ${DISK_T4_OVERFLOW_K.toExponential(3)} K есть и в кадре, и по внешнему `
             + `счёту, яркость гладкого диска — §3 до ${UNDER_HORIZON_NARROW_TOL.toExponential(1)}, множитель неба — 1/E до ${UNDER_HORIZON_NARROW_G_TOL.toExponential(1)}`,
     actual: `не так на ${failed + deep.failed} из ${lines.length + deep.lines.length} кадрах; T_набл > ${DISK_T4_OVERFLOW_K.toExponential(3)} K: внешний счёт — ${deep.overOut} пикселей, кадр — ${deep.overFrame}`,
+    // Проходы лучей здесь сверяются через счёт на CPU. Камера не там, где задано, — ошибка, а не окно.
+    twins: raysMeet(failed + deep.failed === 0 || !(aimed && deep.aimed), ...rays, ...deep.rays),
     pass: lines.length === UNDER_HORIZON_FRAME_X.length + UNDER_HORIZON_FRAME_YAW.length && lines.length > 0 && failed === 0 && lightDisk > 0 && lightLit > 0 && lightRippled > 0
           && deep.lines.length === UNDER_HORIZON_DEEP_X.length + UNDER_HORIZON_NARROW_X.length && deep.failed === 0 && deep.overOut > 0 && deep.overFrame > 0,
     note: `${[...lines, ...deep.lines].join('; ')}; сетка внешнего счёта — шаг ${UNDER_HORIZON_GRID_STEP} px, кадр ${w}×${h}; b* = ${bStar.toPrecision(6)} `
@@ -14963,8 +15008,8 @@ registerTest('шейдер: кадр под горизонтом конечен 
 //
 // ЭТАЛОН — НЕ ВТОРОЙ ТАКОЙ ЖЕ ПУТЬ. Физика того же состояния рисуется вторым проходом в свой float32-таргет, а показание
 // (readSceneWindowMeans), отклик прибора, свечение и блит считаются на CPU в double (frameAgainstFloat, screenOnCpu): формат, в
-// котором их ведёт приложение, в эталон не входит. Проход физики обе среды повторяют до бита — строки этого и требуют, у каждого
-// канала каждого глубокого кадра (frameOk).
+// котором их ведёт приложение, в эталон не входит. Второй проход физики обязан повторить первый до бита — у каждого канала каждого
+// глубокого кадра (frameOk). WARP так и делает, GTX 1080 — не всегда: там расхождение снимается заново (retakeTwins).
 
 // Экран из кадра физики scene (w×h, RGBA, ед. буфера) при экспозиции exposure — коды канваса, НЕ ОКРУГЛЁННЫЕ, на канал: свечение
 // (§4 GLSL_BLOOM_BLUR1D, FRAG_BLOOM_Y) своими циклами, ноль за краем кадра, и блит (FRAG_BLIT) кривой §3. Размер канваса — тот же w×h,
@@ -15031,19 +15076,24 @@ function withSceneFrame(w, h, fn) {
 // Один кадр приложения с шагом прибора dTau против эталона (разбор выше); before — логарифм экспозиции эталона до кадра. Отдаёт:
 // worst — наибольшее |байт канваса − код эталона|; bright — код ярчайшего канала эталона; sceneDev — наибольшее относительное расхождение
 // каналов сцены с эталоном, compared — у скольких светлых каналов оно сверено, lit — сколько их всего: у float32 — все, и тёмные обязаны
-// быть нулём, у half — не ниже наименьшего нормального числа формата; over — сколько каналов эталона выше потолка half; log — логарифм
-// экспозиции эталона после кадра; float — формат сцены; same — тот же ли формат у выхода свечения.
-function frameAgainstFloat(w, h, dTau, before) {
+// быть нулём, у half — кроме тех, где оба прохода ниже наименьшего нормального числа формата; over — сколько каналов эталона выше потолка
+// half; log — логарифм экспозиции эталона после кадра; float — формат сцены; same — тот же ли формат у выхода свечения; rays — оба
+// прохода: сцена и выход самих лучей (нечисло в направлении к небу проход неба превращает в чёрный пиксель, в сцене его не видно).
+// between — что сделать между кадром и эталоном: им строка «кадр: повтор сверки…» делает проходы заведомо разными.
+function frameAgainstFloat(w, h, dTau, before, between = () => {}) {
   const gl = renderer.getContext(), bytes = new Uint8Array(w * h * 4);
   renderFrame(dTau);
   gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, bytes);   // в том же синхронном блоке: preserveDrawingBuffer нет
   const scene = readTargetNumbers(sceneRT.target, 0, 0, w, h), type = sceneRT.target.texture.type;
+  const rays = [scene, readTargetNumbers(physicsRT.target, 0, 0, w, h)];
   const same = renderBloom(sceneRT.target, w, h).texture.type === type;
   const ref = new THREE.WebGLRenderTarget(w, h, { type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
                                                   depthBuffer: false, stencilBuffer: false });
   try {
+    between();
     renderPhysics(ref, w, h);
     const clean = readTargetNumbers(ref, 0, 0, w, h);
+    rays.push(clean, readTargetNumbers(physicsRT.target, 0, 0, w, h));
     const metered = readSceneWindowMeans(ref, w, h, meterCellPx(w, h)).max;
     const log = exposureResponse(before, Math.log(exposureTarget(metered)), dTau);
     const codes = screenOnCpu(clean, w, h, Math.exp(log));
@@ -15056,11 +15106,11 @@ function frameAgainstFloat(w, h, dTau, before) {
       bright = Math.max(bright, code);
       if (v > 0) lit++;
       if (v > HALF_FLOAT_MAX) over++;
-      if (!float && v < HALF_FLOAT_MIN_NORMAL) continue;
+      if (!float && Math.max(v, scene[p * 4 + c]) < HALF_FLOAT_MIN_NORMAL) continue;
       if (v > 0) compared++;
       sceneDev = worse(sceneDev, scene[p * 4 + c] === v ? 0 : Math.abs(scene[p * 4 + c] / v - 1));
     }
-    return { worst, bright, sceneDev, compared, lit, over, log, float, same };
+    return { worst, bright, sceneDev, compared, lit, over, log, float, same, rays };
   } finally {
     renderer.setRenderTarget(null);
     ref.dispose();
@@ -15078,9 +15128,60 @@ const lookAt = (yaw, pitch) => { state.lookAuto = false; state.lookYaw = yaw; st
 const lookZenith = () => lookAt(Math.PI, 0);   // прочь от дыры
 const frameText = (f) => `${f.float ? 'float32' : 'half'}${f.same ? '' : ' (СВЕЧЕНИЕ — ДРУГОЙ ФОРМАТ)'}, экран до ${f.worst.toFixed(3)} кода, `
   + `сцена до ${f.sceneDev.toExponential(1)} (каналов ${f.compared} из ${f.lit} светлых), ярчайший код эталона ${f.bright.toFixed(0)}`;
-// СЦЕНА: у float32 допуск — ноль. Эталон — второй проход той же программы с теми же униформами в таргет того же формата, и обе среды
-// повторяют его до бита; ошибка масштаба видна только здесь — на экране устоявшийся прибор её гасит. У half — запись формата, HDR_READ_TOL.
-const frameOk = (f) => f.worst <= SCREEN_CODE_TOL && f.bright >= FRAME_LIT_CODE && f.compared > 0 && f.sceneDev <= (f.float ? 0 : HDR_READ_TOL) && f.same;
+// СЦЕНА: у float32 допуск — ноль. Эталон — второй проход той же программы с теми же униформами в таргет того же формата, и повторить первый он
+// обязан до бита; ошибка масштаба видна только здесь — на экране устоявшийся прибор её гасит. У half — запись формата, HDR_READ_TOL.
+// Повод к повтору (framesMeet) — только она: экран, разошедшийся при той же сцене, красит строку сразу.
+const sceneSame = (f) => f.sceneDev <= (f.float ? 0 : HDR_READ_TOL);
+const framesMeet = (...frames) => raysMeet(frames.every(sceneSame), ...frames.flatMap((f) => f.rays));
+const frameOk = (f) => sceneSame(f) && f.worst <= SCREEN_CODE_TOL && f.bright >= FRAME_LIT_CODE && f.compared > 0 && f.same;
+
+// САМА СВЕРКА И ЕЁ ПОВТОР. Между кадром приложения и эталоном камера сдвигается на 2⁻²² радиуса — это от двух до четырёх разрядов float32, — и проходы
+// отличаются тем же, чем варианты карты: последними знаками, а у края — и классом пикселя. Сдвиг в одном первом заходе повтор обязан снять, сдвиг в каждом — не
+// вправе: иначе «повтор всегда хорош» и «кадр сверяется с самим собой» были бы не видны. Без повтора обязаны остаться три итога, испорченные рукой (spoil):
+// экран разошёлся при той же сцене; сцена разошлась, но в проходе NaN; то же с Infinity. Чистый лист — тоже требование: кеш проб перед повтором пуст, и
+// нарисован кадр старта. Повторы здесь есть и на WARP — это предмет строки; сколько их у прочих строк, меряет заведомо не сошедшийся результат: на WARP —
+// ни одного, на карте — TWIN_RETAKES.
+const TWIN_PROBE_X = 0.04, TWIN_PROBE_W = 64, TWIN_PROBE_H = 36, TWIN_PROBE_SHIFT = 2 ** -22;
+registerTest('кадр: повтор сверки снимает разовое расхождение и не снимает постоянное', async () => {
+  const u = blackHoleMaterial.uniforms, quad = blackHoleScene.children[0], hook = quad.onBeforeRender;
+  const shoot = async (shifted, spoil = () => {}) => {
+    const drawn = [];   // радиус камеры у каждого прохода лучей
+    let takes = 0, stale = 0;
+    quad.onBeforeRender = () => drawn.push(u.uCamPos.value.z);
+    try {
+      const r = await retakeTwins(() => {
+        if (diskProbeCache.has('метка захода')) stale++;
+        diskProbeCache.set('метка захода', null);
+        const shift = () => { if (shifted(takes++)) u.uCamPos.value.z *= 1 + TWIN_PROBE_SHIFT; };
+        const f = withSceneFrame(TWIN_PROBE_W, TWIN_PROBE_H, () => withDescentAt(shipTauClosed(TWIN_PROBE_X), () => {
+          state.paused = true;
+          state.lookAuto = true;
+          applyLook();
+          return frameAgainstFloat(TWIN_PROBE_W, TWIN_PROBE_H, EXPOSURE_SETTLE, state.logExposure, shift);
+        }));
+        spoil(f);
+        return { f, twins: framesMeet(f), pass: frameOk(f), actual: frameOk(f) ? 'сошлось' : 'не сошлось' };
+      }, TWIN_RETAKES);
+      // кадр и эталон каждого захода, а между заходами — кадр старта
+      const clean = stale === 0 && drawn.length === 3 * r.retakes + 2 && drawn.every((z, i) => (z === SHIP_START_RS) === (i % 3 === 2));
+      return { ...r, clean, actual: `${r.actual}, ${clean ? 'с чистого листа' : 'НЕ С ЧИСТОГО ЛИСТА'}` };
+    } finally {
+      quad.onBeforeRender = hook;
+      diskProbeCache.delete('метка захода');
+    }
+  };
+  const once = await shoot((n) => n === 0), always = await shoot(() => true);
+  const sharp = [await shoot(() => false, (f) => { f.worst = 255; f.sceneDev = 0; })];
+  for (const v of [NaN, Infinity]) sharp.push(await shoot(() => true, (f) => { f.rays[1][0] = v; }));
+  const card = cardName(), limit = /Basic Render/.test(card) ? 0 : TWIN_RETAKES, inRows = (await retakeTwins(() => ({ twins: false }))).retakes;
+  return {
+    expected: `сдвиг камеры между проходами на 2⁻²² радиуса: в первом заходе — сошлось с повтора; в каждом — не сошлось, повторов ${TWIN_RETAKES}; разошёлся один экран, в проходе NaN или Infinity — не сошлось, повторов 0; перед повтором — кадр старта, кеш проб пуст; у строк набора здесь повторов до ${limit}`,
+    actual: `в первом: ${once.actual}; в каждом: ${always.actual}; экран, NaN, Infinity: ${sharp.map((r) => `${r.pass ? 'СОШЛОСЬ, ' : ''}повторов ${r.retakes}`).join(', ')}; у строк набора — до ${inRows} («${card}»)`,
+    pass: once.pass && once.retakes >= 1 && !always.pass && always.retakes === TWIN_RETAKES && always.limit === TWIN_RETAKES && once.clean && always.clean
+          && sharp.every((r) => !r.pass && r.retakes === 0) && card !== '' && inRows === limit,
+    note: `x ${TWIN_PROBE_X}, кадр ${TWIN_PROBE_W}×${TWIN_PROBE_H}; сдвиг в каждом: ${frameText(always.f)}`,
+  };
+});
 
 // ВЕРХНИЙ КРАЙ — ПРИЦЕЛЬНЫМ ЛУЧОМ, а не пиком кадра: попадут ли зажатые пиксели в кадр, решает размер окна (на 1156×650 при 1e-3 их нет
 // ни одного, на 1152×648 — два). Кадр 1×1 через производственные sceneRT и renderFrame, взгляд — столбец базиса; CPU берёт тот же столбец,
@@ -15153,6 +15254,7 @@ registerTest('кадр: пик на x = 1e-3 и 3e-4 в буфере без за
     expected: 'прицельные лучи к диску на r 3.5…8 у края тени: три канала сцены и выхода свечения — предсказание формы орбиты и §3, предсказание выше 65504; '
             + `кадр узкого поля вокруг самого яркого из них: каналов выше 65504 > 0, экран — эталон до ${SCREEN_CODE_TOL} кода`,
     actual: `не так на ${failed} из ${lines.length} радиусах; узкое поле — на ${framesBad} из ${frames.length}`,
+    twins: framesMeet(...frames.map(({ f }) => f)),
     pass: lines.length === FRAME_PEAK_MEASURED.length && failed === 0 && frames.length === lines.length && framesBad === 0,
     note: `${lines.join('; ')}; полуполе ${FRAME_PEAK_TAN}: ${frames.map(({ x, f }) => `x ${x}: ${frameText(f)}, каналов выше 65504 — ${f.over}, экспозиция 2^${(f.log / Math.LN2).toFixed(1)}`).join('; ')}`,
   };
@@ -15173,6 +15275,7 @@ registerTest('кадр: зенит под горизонтом с устоявш
   return {
     expected: `экран — эталон до ${SCREEN_CODE_TOL} кода на x = ${FRAME_ZENITH_X.join(', ')}; ярчайший код эталона ≥ ${FRAME_LIT_CODE}`,
     actual: `не так на ${runs.filter((r) => !frameOk(r.f)).length} из ${runs.length}`,
+    twins: framesMeet(...runs.map((r) => r.f)),
     pass: runs.length === FRAME_ZENITH_X.length && runs.every((r) => frameOk(r.f)),
     note: runs.map((r) => `x ${r.x}: ${frameText(r.f)}, экспозиция 2^${(r.f.log / Math.LN2).toFixed(1)}`).join('; '),
   };
@@ -15199,6 +15302,7 @@ registerTest('кадр: сразу после поворота зенит → а
   return {
     expected: `x = ${FRAME_TURN_X.join(' и ')}, пауза: в зените и в кадре 1/60 с после поворота экран — эталон до ${SCREEN_CODE_TOL} кода, каждый канал сцены — до бита`,
     actual: runs.map((r) => `x ${r.x}: зенит — ${frameOk(r.zenith) ? 'так' : 'НЕ ТАК'}, после поворота — ${frameOk(r.turned) ? 'так' : 'НЕ ТАК'}`).join('; '),
+    twins: framesMeet(...runs.flatMap((r) => [r.zenith, r.turned])),
     pass: runs.length === FRAME_TURN_X.length && runs.every((r) => frameOk(r.zenith) && frameOk(r.turned)),
     note: runs.map((r) => `x ${r.x}, зенит: ${frameText(r.zenith)}, экспозиция 2^${(r.zenith.log / Math.LN2).toFixed(1)}; после поворота: ${frameText(r.turned)}, `
       + `2^${(r.turned.log / Math.LN2).toFixed(1)}`).join('; '),
@@ -15283,6 +15387,7 @@ registerTest('кадр: формат буфера — по радиусу, пе�
             + `заливка ${FRAME_FLOAT_FILL.map((v) => v.toPrecision(3)).join(', ')} ниже порога — точно; блит сразу после смены формата — кривая §3; размер набора — текущий; память под текстуры первый кадр ниже порога не занимает — ни в первом спуске, ни после смены размера кадра между спусками или в спуске`,
     actual: `литеральные точки ${literalOk ? 'так' : 'НЕ ТАК'}; шаги ${steps.map((s) => (frameOk(s.f) && s.f.float === s.want ? 'так' : `«${s.name}» НЕ ТАК`)).join(', ')}; `
           + `заливка ${fill ? 'точно' : 'НЕ ТОЧНО'}; блит ${blits.map((b) => (b ? 'так' : 'НЕ ТАК')).join(', ')}; размер ${sizeOk ? 'текущий' : 'НЕ ТЕКУЩИЙ'}; выделений памяти ${made.join(', ')}; до и после — ${startType === THREE.HalfFloatType && sceneRT.target.texture.type === startType ? 'half' : 'НЕ HALF'}`,
+    twins: framesMeet(...steps.map((s) => s.f)),
     pass: literalOk && stepsOk && steps.length === 4 && fill && blits.length === 2 && blits.every(Boolean) && sizeOk && made.length === 3 && made.every((n) => n === 0) && startType === THREE.HalfFloatType && sceneRT.target.texture.type === startType,
     note: steps.map((s) => `${s.name} (x ${s.x.toPrecision(5)}): ${frameText(s.f)}`).join('; '),
   };
@@ -17500,13 +17605,13 @@ registerTest('небо: кадр (четыре прохода) — то же н�
       }
     });
     const at = worstAt === null ? '' : ` на (${worstAt % DISK_PROBE_WIDTH}, ${Math.floor(worstAt / DISK_PROBE_WIDTH)})`;
-    return { sky: idx.length, lit, worst, at, gMin, gMax, mean, sized, listLit, overLit, meanPx, meanBad };
+    return { sky: idx.length, lit, worst, at, gMin, gMax, mean, sized, listLit, overLit, meanPx, meanBad, rays: [frame, probe, dirs, fx, fy] };
   };
   const gHanging = observerShiftFromInfinity(u.uCamPos.value.length(), 0, false);
   const hanging = compare(() => gHanging);
   const falling = withDescentAt(STAR_FRAME_FALLING_TAU, () => compare((dirs, i) => dirs[i * 4 + 3]));
-  const ok = (r) => r.sized && r.lit > 0 && r.worst <= STAR_FRAME_TOL && r.listLit > 0 && r.overLit > 0 && r.meanPx > 0
-                    && r.meanBad === 0;
+  const met = (r) => !r.sized || (r.worst <= STAR_FRAME_TOL && r.meanBad === 0);   // сошлись ли проходы; списки не того размера — не их дело
+  const ok = (r) => r.sized && met(r) && r.lit > 0 && r.listLit > 0 && r.overLit > 0 && r.meanPx > 0;
   const fmt = (r) => `неба ${r.sky}, светлых ${r.lit}; пути: по списку ${r.listLit}, точным небом ${r.overLit}, ` +
                      `средним светом ${r.meanPx} (площадка не определена у ${r.mean}, средний свет мимо неё ${r.meanBad})` +
                      `${r.sized ? '' : ', списки не того размера'}; худшее ${r.worst.toExponential(3)}${r.at}`;
@@ -17516,6 +17621,7 @@ registerTest('небо: кадр (четыре прохода) — то же н�
               'при множителе, который кадр отдал в режиме 4; площадка — режимов 5 и 6; в каждом снимке пройдены все три ' +
               'пути (светлые пиксели списка и точного неба, пиксели среднего света), средний свет — ровно у неопределённой площадки',
     actual: `висящая: ${fmt(hanging)}; падающая: ${fmt(falling)}, g ${falling.gMin.toFixed(6)}…${falling.gMax.toFixed(6)}`,
+    twins: raysMeet(met(hanging) && met(falling), ...hanging.rays, ...falling.rays),
     pass: ok(hanging) && ok(falling),
     note: 'направления ухода, площадки и множитель падающего — отладочные режимы кадра, пути — коды списков кандидатов ' +
           'того же кадра; сравнивается GPU с GPU, функции неба общие',
@@ -18564,18 +18670,19 @@ registerTest('небо: площадка пикселя кадра — разн�
         if (!(d <= STAR_FOOTPRINT_FRAME_TOL)) { edgeBad++; firstBad ??= `ребро мимо разности на ${d.toExponential(2)} в (${x}, ${y})`; }
       }
     }
-    return { checked, flagBad, edgeBad, worst, invalid, firstBad };
+    return { checked, flagBad, edgeBad, worst, invalid, firstBad, rays: [dirs, fx, fy, mask] };
   };
   if (u.uObserverFalling.value) throw new Error('строка снимается висящей камерой, а режим падающий');
   const hanging = shoot();
   const falling = withDescentAt(STAR_FRAME_FALLING_TAU, shoot);
-  const ok = (r) => r.checked > 0 && r.invalid > 0 && r.flagBad === 0 && r.edgeBad === 0;
+  const met = (r) => r.flagBad === 0 && r.edgeBad === 0, ok = (r) => met(r) && r.checked > 0 && r.invalid > 0;
   const fmt = (r) => `сверено ${r.checked}, признак 0 у ${r.invalid}, признак мимо ${r.flagBad}, рёбра мимо ${r.edgeBad}, ` +
                      `худшее ${r.worst.toExponential(3)}${r.firstBad ? ` (первое: ${r.firstBad})` : ''}`;
   return {
     expected: `ребро площадки = разность направлений соседей-неба (центральная или односторонняя) до ${STAR_FOOTPRINT_FRAME_TOL.toExponential(1)}; ` +
               'признак 0 — ровно у пикселей с соседом в тени или без соседа-неба по оси',
     actual: `висящая: ${fmt(hanging)}; падающая: ${fmt(falling)}`,
+    twins: raysMeet(met(hanging) && met(falling), ...hanging.rays, ...falling.rays),
     pass: ok(hanging) && ok(falling),
     note: 'направления — режим 4, рёбра — режимы 5 и 6, захваченные — маска тени того же кадра пробы',
   };
@@ -19356,12 +19463,12 @@ registerTest('турбулентность: значения шума совпа
   // выдаётся вовсе. То есть независимы здесь ровно те два звена, в которых и
   // может сидеть ошибка: целочисленная арифметика и порядок осей свёртки.
   //
-  // ЧТО КРАСНИТ ЭТУ СТРОКУ: JS-копия шума в §3. Опечатка в константе хеша,
-  // потерянный сдвиг, перепутанные оси свёртки, уехавшие веса октав. Шум шейдера при
-  // этом остаётся верным, и строка его отношения яркостей — зелёной: она сверяется с
-  // тем же эталоном, а не с этой копией. Краснеют те, кто копию читает: снос узора,
-  // счёт диска под горизонтом, а у хеша — и обе строки модели вспышек (пробой
-  // б6в-хеш-cpu).
+  // ЧТО КРАСНИТ ЭТУ СТРОКУ: JS-копия шума в §3. Показано на опечатке в константе хеша
+  // (пробой б6в-хеш-cpu): шум шейдера остаётся верным, и строка его отношения яркостей —
+  // зелёной: она сверяется с тем же эталоном, а не с этой копией. Краснеют те, кто копию
+  // читает: снос узора, счёт диска под горизонтом, а у хеша — и обе строки модели вспышек.
+  // Потерянный сдвиг, перепутанные оси свёртки, уехавшие веса октав — того же рода по
+  // устройству, порчами не гонялись.
   let worst = 0, worstAt = '';
   const parts = [];
   for (const [r, phi, tEmit, expected] of TURBULENCE_NOISE_PROBE) {
@@ -19736,7 +19843,7 @@ registerTest('турбулентность: узор шейдера уезжае
   // ЧТО КРАСНИТ ЭТУ СТРОКУ. Ω, делённая на 2π в метке, — путаница «радианы против
   // оборотов», самая правдоподобная порча темпа: узор на экране ползёт вшестеро
   // медленнее физики. При нынешних литералах от неё краснеют и строки формы
-  // (пробой б6в-Ω-на-2π-в-метке-обеих, 196 из 203), а перегенерировать их под порчу
+  // (пробой б6в-Ω-на-2π-в-метке-обеих, 197 из 204), а перегенерировать их под порчу
   // генератор не даёт: останавливает его гейт этого же допуска (work4b-6в\время\gen\w2pi.err).
   //
   // Вторая порча того же класса — амплитуда, выключенная в самом материале:
@@ -20276,6 +20383,7 @@ registerTest('выключатели: при нулевых амплитудах
     actual: diff === 0
       ? `ноль, буферы побитно равны (${a.length} значений)`
       : `РАЗОШЛОСЬ ${diff} значений из ${a.length}, худшее ${worst.toExponential(2)} ед. буфера, первое (${firstAt})`,
+    twins: raysMeet(diff === 0, a, b),
     pass: diff === 0,
     note: 'выдержка в это утверждение НЕ входит: при нулевых амплитудах смаз усредняет одинаковые '
         + 'выборки, и кадр не зависит от часов даже при открытом затворе — застрявший выключатель '
@@ -20727,6 +20835,7 @@ registerTest('свечение: кадровый путь ведёт свет ч
     renderer.render(blitScene, blitCamera);
     return row();
   };
+  const scene = () => readTargetNumbers(sceneRT.target, 0, 0, sceneRT.width, sceneRT.height), rays = [];   // оба прохода лучей
   let viaFrame, byHand, noBloom;
   try {
     sceneRT.setSize(BLOOM_FRAME_PROBE_WIDTH, BLOOM_FRAME_PROBE_HEIGHT);
@@ -20735,8 +20844,10 @@ registerTest('свечение: кадровый путь ведёт свет ч
 
     renderFrame();
     viaFrame = row();
+    rays.push(scene());
 
     renderPhysics(sceneRT.target, sceneRT.width, sceneRT.height);
+    rays.push(scene());
     byHand = blitFrom(renderBloom(sceneRT.target, sceneRT.width, sceneRT.height).texture);
     noBloom = blitFrom(sceneRT.target.texture);
   } finally {
@@ -20761,6 +20872,7 @@ registerTest('свечение: кадровый путь ведёт свет ч
     actual: `с собранным вручную ${matchesHand ? 'побитно' : 'РАЗОШЛОСЬ'}; ` +
             `от кадра без свечения отличается в ${diffBytes} байтах из ${viaFrame.length}, ` +
             `худший разрыв ${maxDiff} кодов`,
+    twins: raysMeet(matchesHand || equal(...rays), ...rays),   // канвас при той же сцене обязан повториться сразу
     pass: matchesHand && diffBytes > 0,
     note: `строка канваса y = ${y} шириной ${gl.drawingBufferWidth} при таргете сцены ` +
           `${BLOOM_FRAME_PROBE_WIDTH}×${BLOOM_FRAME_PROBE_HEIGHT}`,
@@ -20915,6 +21027,7 @@ registerTest('смаз: закрытый затвор уходит ранним 
               `первое (${firstDiff}): ${many[firstDiff]} против ${one[firstDiff]}`}; ` +
             `открытый затвор двигает ${movedValues} из ${many.length} значений, ` +
             `худший сдвиг ${worstMove.toExponential(2)} ед. буфера, нечисловых ${nonFiniteMove}`,
+    twins: raysMeet(sameBits, many, one, open),
     pass: sameBits && n > 1 && nonFiniteMove === 0 && worstMove >= MOTION_BLUR_OPEN_FLOOR,
     note: `сравниваются сырые ${DISK_PROBE_WIDTH}×${DISK_PROBE_HEIGHT}×4 буферы float32 целиком ` +
           `при амплитуде турбулентности ${amp} и часах ${MOTION_BLUR_PROBE_SIM_TIME}; ` +
@@ -21110,6 +21223,7 @@ registerTest('смаз: число выборок выше потолка цик
     actual: `${sameBits ? 'побитно' : `РАЗОШЛОСЬ на ${overDiff} значениях из ${atCap.length}, ` +
               `первое (${firstDiff}): ${atCap[firstDiff]} против ${overCap[firstDiff]}`}; ` +
             `вдвое меньше выборок двигают кадр на ${worstHalf.toExponential(3)} ед. буфера, нечисловых ${nonFiniteHalf}`,
+    twins: raysMeet(sameBits, atCap, overCap, half),
     pass: sameBits && nonFiniteHalf === 0 && worstHalf >= MOTION_BLUR_OPEN_FLOOR,
     note: `сравниваются сырые ${DISK_PROBE_WIDTH}×${DISK_PROBE_HEIGHT}×4 буферы float32 целиком ` +
           `при выдержке ${MOTION_BLUR_SHUTTER} r_s/c, амплитуде турбулентности ${amp} ` +
